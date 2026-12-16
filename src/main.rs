@@ -25,6 +25,13 @@ use ratatui::{
     Terminal,
 };
 
+#[derive(Clone, Copy, PartialEq)]
+enum CreateMode {
+    File,
+    Directory,
+    Rename,
+}
+
 struct App {
     current_dir: PathBuf,
     entries: Vec<PathBuf>,
@@ -33,6 +40,11 @@ struct App {
     search_mode: bool,
     search_query: String,
     search_results: Vec<PathBuf>,
+    input_mode: Option<CreateMode>,
+    input_name: String,
+    delete_target: Option<PathBuf>,
+    copy_source: Option<PathBuf>,
+    move_source: Option<PathBuf>,
 }
 
 impl App {
@@ -45,6 +57,11 @@ impl App {
             search_mode: false,
             search_query: String::new(),
             search_results: Vec::new(),
+            input_mode: None,
+            input_name: String::new(),
+            delete_target: None,
+            copy_source: None,
+            move_source: None,
         };
 
         app.refresh()?;
@@ -168,6 +185,244 @@ impl App {
             }
         }
     }
+
+    fn start_create(&mut self, mode: CreateMode) {
+        self.input_mode = Some(mode);
+        self.input_name.clear();
+
+        self.message = match mode {
+            CreateMode::File => "Enter file name".into(),
+            CreateMode::Directory => "Enter directory name".into(),
+            CreateMode::Rename => "Enter the new name:".into(),
+        };
+    }
+
+    fn finish_create(&mut self) {
+        let Some(mode) = self.input_mode else {
+            return;
+        };
+
+        let result = match mode {
+            CreateMode::File => create_file(&self.current_dir, &self.input_name),
+            CreateMode::Directory => {
+                create_directory(&self.current_dir, &self.input_name)
+            }
+            CreateMode::Rename => {
+                let entries = if self.search_mode {
+                    &self.search_results
+                } else {
+                    &self.entries
+                };
+
+                if let Some(path) = entries.get(self.selected).cloned() {
+                    match rename_path(&path, &self.input_name) {
+                        Ok(_) => {
+                            self.message = "Renamed successfully.".to_string();
+                        }
+                        Err(error) => {
+                            self.message = format_io_error("rename", &error);
+                        }
+                    }
+
+                    if self.search_mode {
+                        self.update_search();
+                    } else if let Err(error) = self.refresh() {
+                        self.message = format_io_error("refresh directory", &error);
+                    }
+                }
+
+                self.input_mode = None;
+                self.input_name.clear();
+
+                return;
+            }
+        };
+
+        match result {
+            Ok(path) => {
+                self.message = format!("Created: {}", path.display());
+                self.selected = 0;
+
+                if let Err(error) = self.refresh() {
+                    self.message = format_io_error("Refresh failed", &error);
+                }
+            }
+            Err(error) => {
+                self.message = format_io_error("Creation failed", &error);
+            }
+        }
+
+        self.input_mode = None;
+        self.input_name.clear();
+    }
+
+    fn cancel_create(&mut self) {
+        self.input_mode = None;
+        self.input_name.clear();
+        self.message = "Creation cancelled".into();
+    }
+
+    fn start_delete(&mut self) {
+        let entries = if self.search_mode {
+            &self.search_results
+        } else {
+            &self.entries
+        };
+
+        if let Some(path) = entries.get(self.selected) {
+            self.delete_target = Some(path.clone());
+            self.message = format!(
+                "Delete '{}'? Press Y to confirm, Esc to cancel.",
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            );
+        }
+    }
+
+    fn cancel_delete(&mut self) {
+        self.delete_target = None;
+        self.message = "Deletion cancelled.".to_string();
+    }
+
+    fn confirm_delete(&mut self) {
+        if let Some(path) = self.delete_target.take() {
+            match delete_path(&path) {
+                Ok(()) => {
+                    self.message = "Deleted successfully.".to_string();
+
+                    if self.search_mode {
+                        self.update_search();
+                    } else if let Err(error) = self.refresh() {
+                        self.message = format_io_error("refresh directory", &error);
+                    }
+                }
+                Err(error) => {
+                    self.message = format_io_error("delete", &error);
+                }
+            }
+        }
+    }
+
+    fn start_rename(&mut self) {
+        let entries = if self.search_mode {
+            &self.search_results
+        } else {
+            &self.entries
+        };
+
+        if let Some(path) = entries.get(self.selected) {
+            let current_name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+
+            self.input_name = current_name;
+            self.input_mode = Some(CreateMode::Rename);
+            self.message = "Enter the new name:".to_string();
+        }
+    }
+
+    fn start_copy(&mut self) {
+        let entries = if self.search_mode {
+            &self.search_results
+        } else {
+            &self.entries
+        };
+
+        if let Some(path) = entries.get(self.selected) {
+            self.copy_source = Some(path.clone());
+            self.message = format!(
+                "Copied '{}' — navigate to destination and press P.",
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            );
+        }
+    }
+
+    fn start_move(&mut self) {
+        let entries = if self.search_mode {
+            &self.search_results
+        } else {
+            &self.entries
+        };
+
+        if let Some(path) = entries.get(self.selected) {
+            self.move_source = Some(path.clone());
+
+            self.copy_source = None;
+
+            self.message = format!(
+                "Cut '{}' — navigate to destination and press P.",
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            );
+        }
+    }
+
+    fn paste_copy(&mut self) {
+        if let Some(source) = self.move_source.clone() {
+            let Some(name) = source.file_name() else {
+                self.message = "Invalid source path.".to_string();
+                return;
+            };
+
+            let destination = self.current_dir.join(name);
+
+            if source == destination {
+                self.message = "Source and destination are identical.".to_string();
+                return;
+            }
+
+            match move_path(&source, &destination) {
+                Ok(()) => {
+                    self.move_source = None;
+                    self.message = "Moved successfully.".to_string();
+
+                    if self.search_mode {
+                        self.update_search();
+                    } else if let Err(error) = self.refresh() {
+                        self.message = format_io_error("refresh directory", &error);
+                    }
+                }
+                Err(error) => {
+                    self.message = format_io_error("move", &error);
+                }
+            }
+        } else if let Some(source) = self.copy_source.clone() {
+            let Some(name) = source.file_name() else {
+                self.message = "Invalid source path.".to_string();
+                return;
+            };
+
+            let destination = self.current_dir.join(name);
+
+            if source == destination {
+                self.message = "Cannot copy a file into itself.".to_string();
+                return;
+            }
+
+            match copy_path(&source, &destination) {
+                Ok(()) => {
+                    self.message = "Copied successfully.".to_string();
+
+                    if self.search_mode {
+                        self.update_search();
+                    } else if let Err(error) = self.refresh() {
+                        self.message = format_io_error("refresh directory", &error);
+                    }
+                }
+                Err(error) => {
+                    self.message = format_io_error("copy", &error);
+                }
+            }
+        } else {
+            self.message = "Nothing to paste.".to_string();
+        }
+    }
 }
 
 fn get_file_metadata(path: &PathBuf) -> io::Result<String> {
@@ -249,6 +504,140 @@ fn format_io_error(action: &str, error: &io::Error) -> String {
     };
 
     format!("{action}: {reason} ({error})")
+}
+
+fn create_file(directory: &PathBuf, name: &str) -> io::Result<PathBuf> {
+    let name = name.trim();
+
+    if name.is_empty() || name.contains('/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid file name",
+        ));
+    }
+
+    let path = directory.join(name);
+
+    fs::File::create_new(&path)?;
+
+    Ok(path)
+}
+
+fn create_directory(directory: &PathBuf, name: &str) -> io::Result<PathBuf> {
+    let name = name.trim();
+
+    if name.is_empty() || name.contains('/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid directory name",
+        ));
+    }
+
+    let path = directory.join(name);
+
+    fs::create_dir(&path)?;
+
+    Ok(path)
+}
+
+fn delete_path(path: &PathBuf) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+
+    if metadata.file_type().is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+
+    Ok(())
+}
+
+fn rename_path(path: &PathBuf, new_name: &str) -> io::Result<PathBuf> {
+    let new_name = new_name.trim();
+
+    if new_name.is_empty() || new_name.contains('/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid file name",
+        ));
+    }
+
+    let new_path = path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(new_name);
+
+    if new_path.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "A file or directory with this name already exists",
+        ));
+    }
+
+    fs::rename(path, &new_path)?;
+
+    Ok(new_path)
+}
+
+fn copy_path(source: &PathBuf, destination: &PathBuf) -> io::Result<()> {
+    if destination.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Destination already exists",
+        ));
+    }
+
+    let metadata = fs::symlink_metadata(source)?;
+
+    if metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Symbolic links are not supported yet",
+        ));
+    }
+
+    if metadata.is_dir() {
+        fs::create_dir(destination)?;
+
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let source_path = entry.path();
+            let destination_path = destination.join(entry.file_name());
+
+            copy_path(&source_path, &destination_path)?;
+        }
+    } else {
+        fs::copy(source, destination)?;
+    }
+
+    Ok(())
+}
+
+fn move_path(source: &PathBuf, destination: &PathBuf) -> io::Result<()> {
+    if !source.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Source does not exist",
+        ));
+    }
+
+    if destination.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Destination already exists",
+        ));
+    }
+
+    if source == destination {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Source and destination are the same",
+        ));
+    }
+
+    fs::rename(source, destination)?;
+
+    Ok(())
 }
 
 fn search_files(
@@ -394,7 +783,15 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
 
     frame.render_widget(metadata, layout[3]);
 
-    let status_text = if app.search_mode {
+    let status_text = if let Some(mode) = app.input_mode {
+        let prompt = match mode {
+            CreateMode::File => "New file name",
+            CreateMode::Directory => "New directory name",
+            CreateMode::Rename => "New name",
+        };
+
+        format!("{}: {}_", prompt, app.input_name)
+    } else if app.search_mode {
         format!("Search: {}_", app.search_query)
     } else {
         app.message.clone()
@@ -409,10 +806,16 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
 
     frame.render_widget(status, layout[4]);
 
-    let help_text = if app.search_mode {
+    let help_text = if app.input_mode.is_some() {
+        if matches!(app.input_mode, Some(CreateMode::Rename)) {
+            " TYPE Name | ENTER Rename | ESC Cancel "
+        } else {
+            " TYPE Name | ENTER Create | ESC Cancel "
+        }
+    } else if app.search_mode {
         " TYPE to Search | UP/DOWN Navigate | ENTER Select | ESC Cancel "
     } else {
-        " UP/DOWN Navigate | ENTER Open | / Search | BACKSPACE Back | Q Quit "
+        " UP/DOWN Navigate | ENTER Open | / Search | N New File | D New Directory | R Rename | C Copy | X Cut | P Paste | DELETE Delete Selected | BACKSPACE Back | Q Quit "
     };
 
     let help = Paragraph::new(help_text)
@@ -430,7 +833,39 @@ fn run_app(
         terminal.draw(|frame| draw_ui(frame, app))?;
 
         if let Event::Key(key) = event::read()? {
-            if app.search_mode {
+            if app.delete_target.is_some() {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => {
+                        app.confirm_delete();
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        app.cancel_delete();
+                    }
+                    _ => {}
+                }
+
+                continue;
+            }
+
+            if app.input_mode.is_some() {
+                match key.code {
+                    KeyCode::Esc => app.cancel_create(),
+
+                    KeyCode::Enter => app.finish_create(),
+
+                    KeyCode::Backspace => {
+                        app.input_name.pop();
+                    }
+
+                    KeyCode::Char(c) => {
+                        if !c.is_control() {
+                            app.input_name.push(c);
+                        }
+                    }
+
+                    _ => {}
+                }
+            } else if app.search_mode {
                 match key.code {
                     KeyCode::Esc => app.stop_search(),
 
@@ -459,6 +894,34 @@ fn run_app(
                     }
 
                     KeyCode::Char('/') => app.start_search(),
+
+                    KeyCode::Char('n') | KeyCode::Char('N') => {
+                        app.start_create(CreateMode::File);
+                    }
+
+                    KeyCode::Char('d') | KeyCode::Char('D') => {
+                        app.start_create(CreateMode::Directory);
+                    }
+
+                    KeyCode::Delete => {
+                        app.start_delete();
+                    }
+
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        app.start_rename();
+                    }
+
+                    KeyCode::Char('c') | KeyCode::Char('C') => {
+                        app.start_copy();
+                    }
+
+                    KeyCode::Char('p') | KeyCode::Char('P') => {
+                        app.paste_copy();
+                    }
+
+                    KeyCode::Char('x') | KeyCode::Char('X') => {
+                        app.start_move();
+                    }
 
                     KeyCode::Down => app.move_selection(true),
 
