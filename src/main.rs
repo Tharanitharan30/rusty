@@ -106,7 +106,7 @@ impl App {
 
                 match self.refresh() {
                     Ok(()) => self.message = "Directory opened".into(),
-                    Err(error) => self.message = format!("Error: {error}"),
+                    Err(error) => self.message = format_io_error("Open directory failed", &error),
                 }
             } else {
                 self.message = format!("Selected file: {}", path.display());
@@ -120,7 +120,7 @@ impl App {
 
             match self.refresh() {
                 Ok(()) => self.message = "Returned to parent directory".into(),
-                Err(error) => self.message = format!("Error: {error}"),
+                Err(error) => self.message = format_io_error("Navigation failed", &error),
             }
         }
     }
@@ -142,7 +142,7 @@ impl App {
             &self.search_query,
             &mut self.search_results,
         ) {
-            self.message = format!("Search error: {error}");
+            self.message = format_io_error("Search failed", &error);
         }
     }
 
@@ -161,7 +161,7 @@ impl App {
 
                 match self.refresh() {
                     Ok(()) => self.message = "Directory opened".into(),
-                    Err(error) => self.message = format!("Error: {error}"),
+                    Err(error) => self.message = format_io_error("Open search result failed", &error),
                 }
             } else {
                 self.message = format!("Selected file: {}", path.display());
@@ -225,6 +225,32 @@ fn get_file_metadata(path: &PathBuf) -> io::Result<String> {
     ))
 }
 
+fn format_io_error(action: &str, error: &io::Error) -> String {
+    let reason = match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            "Access denied. Check file permissions."
+        }
+        io::ErrorKind::NotFound => {
+            "The requested file or directory no longer exists."
+        }
+        io::ErrorKind::AlreadyExists => {
+            "A file or directory with this name already exists."
+        }
+        io::ErrorKind::InvalidInput => {
+            "The provided input is invalid."
+        }
+        io::ErrorKind::Interrupted => {
+            "The operation was interrupted. Please try again."
+        }
+        io::ErrorKind::NotADirectory => {
+            "The specified path is not a directory."
+        }
+        _ => "An unexpected filesystem error occurred.",
+    };
+
+    format!("{action}: {reason} ({error})")
+}
+
 fn search_files(
     directory: &PathBuf,
     query: &str,
@@ -251,8 +277,15 @@ fn search_files(
         }
 
         if entry.file_type()?.is_dir() {
-            // Skip inaccessible subdirectories without stopping the search.
-            let _ = search_files(&path, &query, results);
+            match search_files(&path, &query, results) {
+                Ok(()) => {}
+
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    continue;
+                }
+
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -442,8 +475,23 @@ fn run_app(
     }
 }
 
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+
+        let mut stdout = io::stdout();
+
+        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = execute!(stdout, crossterm::cursor::Show);
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     enable_raw_mode()?;
+
+    let _guard = TerminalGuard;
 
     let mut stdout = io::stdout();
 
@@ -456,12 +504,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(mut app) => run_app(&mut terminal, &mut app),
         Err(error) => Err(error),
     };
-
-    disable_raw_mode()?;
-
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-
-    terminal.show_cursor()?;
 
     result?;
 
