@@ -2,7 +2,7 @@
 
 **A lightweight terminal-based file manager built with Rust.**
 
-Rusty is a command-line file manager with an interactive Terminal User Interface (TUI), powered by [Ratatui](https://github.com/ratatui/ratatui) and [Crossterm](https://github.com/crossterm-rs/crossterm).
+Rusty is a terminal-based file manager with an interactive Terminal User Interface (TUI), powered by [Ratatui](https://github.com/ratatui/ratatui) and [Crossterm](https://github.com/crossterm-rs/crossterm).
 
 The goal is to build a simple, fast, and efficient file manager that makes navigating and managing files directly from the terminal easier.
 
@@ -17,17 +17,21 @@ The goal is to build a simple, fast, and efficient file manager that makes navig
 - 🔎 Case-insensitive filename search.
 - 📂 Open directories from search results.
 - 🖥️ Interactive terminal interface.
+- 📋 View file metadata (size, extension, modified date, permissions).
+- 🛡️ Improved filesystem error handling.
+- ➕ Create files and directories.
+- 🗑️ Delete files and directories with confirmation.
+- 📋 Copy and move files.
+- 👁️ Preview text files.
+- 🖱️ Mouse-supported preview scrolling.
 
 ### Planned
 
-- [ ] 📄 File metadata (size, extension, modified date, permissions).
-- [ ] 🛡️ Improved error handling.
-- [ ] ➕ Create files and directories.
-- [ ] 🗑️ Delete files and directories.
-- [ ] 📋 Copy and move files.
-- [ ] 👁️ File preview.
 - [ ] ↕️ File sorting options.
 - [ ] 🎨 Improved TUI design.
+- [ ] 📄 Better handling of large files.
+- [ ] 🔐 Binary file detection.
+- [ ] ⚡ Performance optimizations.
 
 ## 🛠️ Built With
 
@@ -36,6 +40,7 @@ The goal is to build a simple, fast, and efficient file manager that makes navig
 | Rust | Core programming language |
 | Ratatui | Terminal User Interface |
 | Crossterm | Terminal input and control |
+| Chrono | Date and time formatting |
 
 ## 📋 Requirements
 
@@ -98,6 +103,8 @@ cargo run
 | `Backspace` | Remove last search character |
 | `Esc` | Exit search mode |
 
+*Additional shortcuts for file operations and preview may vary depending on the current implementation.*
+
 ## 📂 Project Structure
 
 ```text
@@ -112,7 +119,7 @@ rusty/
     └── operations.rs
 ```
 
-> Note: The current TUI implementation is primarily in `main.rs`. The older `explorer.rs` and `operations.rs` modules are retained from the initial CLI implementation.
+> **Note:** The current TUI implementation is primarily in `main.rs`. The older `explorer.rs` and `operations.rs` modules are retained from the initial CLI implementation.
 
 ## 🔍 File Search
 
@@ -143,11 +150,14 @@ Rusty is actively being developed.
 | Terminal UI | ✅ Completed |
 | Directory browsing | ✅ Completed |
 | Keyboard navigation | ✅ Completed |
-| Recursive file search | ✅ Implemented |
-| File metadata | ⏳ Planned |
-| Improved error handling | ⏳ Planned |
-| File operations | ⏳ Planned |
-| File preview | ⏳ Planned |
+| Recursive file search | ✅ Completed |
+| File metadata | ✅ Completed |
+| Improved error handling | ✅ Completed |
+| File operations | ✅ Implemented |
+| File preview | ✅ Completed |
+| Mouse scrolling | ✅ Completed |
+| File sorting | ⏳ Planned |
+| UI improvements | ⏳ Planned |
 
 ## 🤝 Contributing
 

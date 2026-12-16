@@ -927,7 +927,7 @@ fn run_app(
     app: &mut App,
 ) -> io::Result<()> {
     let mut last_mouse_scroll = Instant::now();
-    let scroll_delay = Duration::from_millis(150);
+    let scroll_delay = Duration::from_millis(80);
 
     loop {
         terminal.draw(|frame| draw_ui(frame, app))?;
