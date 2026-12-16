@@ -1,3 +1,5 @@
+use chrono::{DateTime, Local};
+
 use std::{
     fs,
     io::{self, Stdout},
@@ -168,6 +170,61 @@ impl App {
     }
 }
 
+fn get_file_metadata(path: &PathBuf) -> io::Result<String> {
+    let metadata = fs::metadata(path)?;
+
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+
+    let file_type = if metadata.is_dir() {
+        "Directory"
+    } else {
+        "File"
+    };
+
+    let extension = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy();
+
+    let size = metadata.len();
+
+    let modified = metadata.modified()?;
+    let modified_time: DateTime<Local> = modified.into();
+
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = metadata.permissions().mode();
+
+        format!(
+            "{}{}{}{}{}{}{}{}{}",
+            if mode & 0o400 != 0 { "r" } else { "-" },
+            if mode & 0o200 != 0 { "w" } else { "-" },
+            if mode & 0o100 != 0 { "x" } else { "-" },
+            if mode & 0o040 != 0 { "r" } else { "-" },
+            if mode & 0o020 != 0 { "w" } else { "-" },
+            if mode & 0o010 != 0 { "x" } else { "-" },
+            if mode & 0o004 != 0 { "r" } else { "-" },
+            if mode & 0o002 != 0 { "w" } else { "-" },
+            if mode & 0o001 != 0 { "x" } else { "-" },
+        )
+    };
+
+    Ok(format!(
+        "Name: {}\nType: {}\nExtension: {}\nSize: {} bytes\nModified: {}\nPermissions: {}",
+        file_name,
+        file_type,
+        if extension.is_empty() { "None" } else { &extension },
+        size,
+        modified_time.format("%d-%m-%Y %H:%M:%S"),
+        permissions,
+    ))
+}
+
 fn search_files(
     directory: &PathBuf,
     query: &str,
@@ -209,6 +266,7 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
             Constraint::Length(3),
             Constraint::Length(3),
             Constraint::Min(5),
+            Constraint::Length(8),
             Constraint::Length(3),
             Constraint::Length(3),
         ])
@@ -286,6 +344,23 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
 
     frame.render_stateful_widget(list, layout[2], &mut state);
 
+    let metadata_text = entries
+        .get(app.selected)
+        .map(|path| {
+            get_file_metadata(path)
+                .unwrap_or_else(|error| format!("Unable to read metadata: {error}"))
+        })
+        .unwrap_or_else(|| "No item selected".to_string());
+
+    let metadata = Paragraph::new(metadata_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("File Metadata"),
+        );
+
+    frame.render_widget(metadata, layout[3]);
+
     let status_text = if app.search_mode {
         format!("Search: {}_", app.search_query)
     } else {
@@ -299,7 +374,7 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
                 .title("Status"),
         );
 
-    frame.render_widget(status, layout[3]);
+    frame.render_widget(status, layout[4]);
 
     let help_text = if app.search_mode {
         " TYPE to Search | UP/DOWN Navigate | ENTER Select | ESC Cancel "
@@ -311,7 +386,7 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
         .style(Style::default().fg(Color::Yellow))
         .block(Block::default().borders(Borders::ALL));
 
-    frame.render_widget(help, layout[4]);
+    frame.render_widget(help, layout[5]);
 }
 
 fn run_app(
