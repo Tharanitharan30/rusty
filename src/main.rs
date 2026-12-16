@@ -7,7 +7,7 @@ use std::{
 };
 
 use crossterm::{
-    event::{self, Event, KeyCode},
+    event::{self, Event, KeyCode, MouseEventKind, EnableMouseCapture, DisableMouseCapture},
     execute,
     terminal::{
         disable_raw_mode,
@@ -17,13 +17,17 @@ use crossterm::{
     },
 };
 
+use std::time::{Duration, Instant};
+
 use ratatui::{
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout},
+    layout::{Alignment, Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Terminal,
 };
+
+use ratatui::text::Line;
 
 #[derive(Clone, Copy, PartialEq)]
 enum CreateMode {
@@ -45,6 +49,9 @@ struct App {
     delete_target: Option<PathBuf>,
     copy_source: Option<PathBuf>,
     move_source: Option<PathBuf>,
+    preview_mode: bool,
+    preview_content: Vec<String>,
+    preview_scroll: usize,
 }
 
 impl App {
@@ -62,6 +69,9 @@ impl App {
             delete_target: None,
             copy_source: None,
             move_source: None,
+            preview_mode: false,
+            preview_content: Vec::new(),
+            preview_scroll: 0,
         };
 
         app.refresh()?;
@@ -422,6 +432,57 @@ impl App {
         } else {
             self.message = "Nothing to paste.".to_string();
         }
+    }
+
+    fn open_preview(&mut self) {
+        let entries = if self.search_mode {
+            &self.search_results
+        } else {
+            &self.entries
+        };
+
+        let Some(path) = entries.get(self.selected).cloned() else {
+            self.message = "No file selected.".to_string();
+            return;
+        };
+
+        if !path.is_file() {
+            self.message = "Only files can be previewed.".to_string();
+            return;
+        }
+
+        match fs::read_to_string(&path) {
+            Ok(content) => {
+                self.preview_content = content
+                    .lines()
+                    .map(String::from)
+                    .collect();
+
+                self.preview_scroll = 0;
+                self.preview_mode = true;
+            }
+            Err(error) => {
+                self.message = format_io_error("preview", &error);
+            }
+        }
+    }
+
+    fn close_preview(&mut self) {
+        self.preview_mode = false;
+        self.preview_content.clear();
+        self.preview_scroll = 0;
+    }
+
+    fn scroll_preview(&mut self, amount: isize) {
+        let max_scroll = self.preview_content.len().saturating_sub(1);
+
+        self.preview_scroll = if amount < 0 {
+            self.preview_scroll.saturating_sub(amount.unsigned_abs())
+        } else {
+            self.preview_scroll
+                .saturating_add(amount as usize)
+                .min(max_scroll)
+        };
     }
 }
 
@@ -815,7 +876,7 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
     } else if app.search_mode {
         " TYPE to Search | UP/DOWN Navigate | ENTER Select | ESC Cancel "
     } else {
-        " UP/DOWN Navigate | ENTER Open | / Search | N New File | D New Directory | R Rename | C Copy | X Cut | P Paste | DELETE Delete Selected | BACKSPACE Back | Q Quit "
+        " UP/DOWN Navigate | ENTER Open | / Search | N New File | D New Directory | R Rename | C Copy | X Cut | P Paste | V Preview | DELETE Delete Selected | BACKSPACE Back | Q Quit "
     };
 
     let help = Paragraph::new(help_text)
@@ -823,121 +884,177 @@ fn draw_ui(frame: &mut ratatui::Frame<'_>, app: &App) {
         .block(Block::default().borders(Borders::ALL));
 
     frame.render_widget(help, layout[5]);
+
+    if app.preview_mode {
+        let area = centered_rect(80, 80, frame.area());
+
+        let preview_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .split(area);
+
+        let title = Paragraph::new(" File Preview | ESC: Close | ↑↓: Scroll ")
+            .style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .alignment(Alignment::Center)
+            .block(Block::default().borders(Borders::ALL));
+
+        let visible_content: Vec<Line> = app
+            .preview_content
+            .iter()
+            .skip(app.preview_scroll)
+            .map(|line| Line::from(line.as_str()))
+            .collect();
+
+        let content = Paragraph::new(visible_content)
+            .block(Block::default().borders(Borders::ALL).title(" Content "))
+            .wrap(Wrap { trim: false });
+
+        frame.render_widget(Clear, area);
+        frame.render_widget(title, preview_chunks[0]);
+        frame.render_widget(content, preview_chunks[1]);
+    }
 }
 
 fn run_app(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
 ) -> io::Result<()> {
+    let mut last_mouse_scroll = Instant::now();
+    let scroll_delay = Duration::from_millis(150);
+
     loop {
         terminal.draw(|frame| draw_ui(frame, app))?;
 
-        if let Event::Key(key) = event::read()? {
-            if app.delete_target.is_some() {
-                match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        app.confirm_delete();
-                    }
-                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                        app.cancel_delete();
-                    }
-                    _ => {}
-                }
+        match event::read()? {
+            Event::Mouse(mouse) if app.preview_mode => {
+                let now = Instant::now();
 
-                continue;
-            }
-
-            if app.input_mode.is_some() {
-                match key.code {
-                    KeyCode::Esc => app.cancel_create(),
-
-                    KeyCode::Enter => app.finish_create(),
-
-                    KeyCode::Backspace => {
-                        app.input_name.pop();
-                    }
-
-                    KeyCode::Char(c) => {
-                        if !c.is_control() {
-                            app.input_name.push(c);
+                if now.duration_since(last_mouse_scroll) >= scroll_delay {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => {
+                            app.scroll_preview(-1);
+                            last_mouse_scroll = now;
                         }
+                        MouseEventKind::ScrollDown => {
+                            app.scroll_preview(1);
+                            last_mouse_scroll = now;
+                        }
+                        _ => {}
                     }
-
-                    _ => {}
-                }
-            } else if app.search_mode {
-                match key.code {
-                    KeyCode::Esc => app.stop_search(),
-
-                    KeyCode::Enter => app.select_search_result(),
-
-                    KeyCode::Backspace => {
-                        app.search_query.pop();
-                        app.update_search();
-                    }
-
-                    KeyCode::Char(c) => {
-                        app.search_query.push(c);
-                        app.update_search();
-                    }
-
-                    KeyCode::Up => app.move_selection(false),
-
-                    KeyCode::Down => app.move_selection(true),
-
-                    _ => {}
-                }
-            } else {
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Char('Q') => {
-                        return Ok(());
-                    }
-
-                    KeyCode::Char('/') => app.start_search(),
-
-                    KeyCode::Char('n') | KeyCode::Char('N') => {
-                        app.start_create(CreateMode::File);
-                    }
-
-                    KeyCode::Char('d') | KeyCode::Char('D') => {
-                        app.start_create(CreateMode::Directory);
-                    }
-
-                    KeyCode::Delete => {
-                        app.start_delete();
-                    }
-
-                    KeyCode::Char('r') | KeyCode::Char('R') => {
-                        app.start_rename();
-                    }
-
-                    KeyCode::Char('c') | KeyCode::Char('C') => {
-                        app.start_copy();
-                    }
-
-                    KeyCode::Char('p') | KeyCode::Char('P') => {
-                        app.paste_copy();
-                    }
-
-                    KeyCode::Char('x') | KeyCode::Char('X') => {
-                        app.start_move();
-                    }
-
-                    KeyCode::Down => app.move_selection(true),
-
-                    KeyCode::Up => app.move_selection(false),
-
-                    KeyCode::Enter => app.open_selected(),
-
-                    KeyCode::Backspace => app.go_back(),
-
-                    _ => {}
                 }
             }
+
+            Event::Key(key) => {
+                if app.preview_mode {
+                    match key.code {
+                        KeyCode::Esc => app.close_preview(),
+                        KeyCode::Up => app.scroll_preview(-1),
+                        KeyCode::Down => app.scroll_preview(1),
+                        KeyCode::PageUp => app.scroll_preview(-10),
+                        KeyCode::PageDown => app.scroll_preview(10),
+                        KeyCode::Char('q') | KeyCode::Char('Q') => {
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+
+                    continue;
+                }
+
+                if app.delete_target.is_some() {
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') => {
+                            app.confirm_delete();
+                        }
+                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                            app.cancel_delete();
+                        }
+                        _ => {}
+                    }
+
+                    continue;
+                }
+
+                if app.input_mode.is_some() {
+                    match key.code {
+                        KeyCode::Esc => app.cancel_create(),
+                        KeyCode::Enter => app.finish_create(),
+                        KeyCode::Backspace => {
+                            app.input_name.pop();
+                        }
+                        KeyCode::Char(c) => {
+                            if !c.is_control() {
+                                app.input_name.push(c);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if app.search_mode {
+                    match key.code {
+                        KeyCode::Esc => app.stop_search(),
+                        KeyCode::Enter => app.select_search_result(),
+                        KeyCode::Backspace => {
+                            app.search_query.pop();
+                            app.update_search();
+                        }
+                        KeyCode::Char(c) => {
+                            app.search_query.push(c);
+                            app.update_search();
+                        }
+                        KeyCode::Up => app.move_selection(false),
+                        KeyCode::Down => app.move_selection(true),
+                        _ => {}
+                    }
+                } else {
+                    match key.code {
+                        KeyCode::Char('q') | KeyCode::Char('Q') => {
+                            return Ok(());
+                        }
+                        KeyCode::Char('/') => app.start_search(),
+                        KeyCode::Char('n') | KeyCode::Char('N') => {
+                            app.start_create(CreateMode::File);
+                        }
+                        KeyCode::Char('d') | KeyCode::Char('D') => {
+                            app.start_create(CreateMode::Directory);
+                        }
+                        KeyCode::Delete => {
+                            app.start_delete();
+                        }
+                        KeyCode::Char('r') | KeyCode::Char('R') => {
+                            app.start_rename();
+                        }
+                        KeyCode::Char('c') | KeyCode::Char('C') => {
+                            app.start_copy();
+                        }
+                        KeyCode::Char('p') | KeyCode::Char('P') => {
+                            app.paste_copy();
+                        }
+                        KeyCode::Char('x') | KeyCode::Char('X') => {
+                            app.start_move();
+                        }
+                        KeyCode::Char('v') | KeyCode::Char('V') => {
+                            app.open_preview();
+                        }
+                        KeyCode::Down => app.move_selection(true),
+                        KeyCode::Up => app.move_selection(false),
+                        KeyCode::Enter => app.open_selected(),
+                        KeyCode::Backspace => app.go_back(),
+                        _ => {}
+                    }
+                }
+            }
+
+            _ => {}
         }
     }
 }
-
 struct TerminalGuard;
 
 impl Drop for TerminalGuard {
@@ -946,9 +1063,37 @@ impl Drop for TerminalGuard {
 
         let mut stdout = io::stdout();
 
-        let _ = execute!(stdout, LeaveAlternateScreen);
-        let _ = execute!(stdout, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout,
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
     }
+}
+
+fn centered_rect(
+    percent_x: u16,
+    percent_y: u16,
+    area: ratatui::layout::Rect,
+) -> ratatui::layout::Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(area);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1])[1]
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -958,7 +1103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut stdout = io::stdout();
 
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
 
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
