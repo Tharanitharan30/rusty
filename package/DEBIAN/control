@@ -1,0 +1,9 @@
+Package: rusty
+Version: 1.0.1
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: libc6
+Maintainer: Tharanitharan S
+Description: Rusty terminal file manager
+ A modern terminal file manager written in Rust using Ratatui.

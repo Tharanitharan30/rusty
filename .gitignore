@@ -2,3 +2,6 @@
 .env
 .env.*
 !.env.example
+# Release artifacts
+/rusty_*.deb
+/rusty-optimized.png

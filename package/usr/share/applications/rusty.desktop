@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Rusty
+Comment=Modern terminal file manager written in Rust
+Exec=ptyxis -- bash -lc "exec rusty"
+Icon=rusty
+Terminal=false
+Categories=System;FileTools;Utility;
+StartupNotify=false
